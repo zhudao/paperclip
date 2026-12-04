@@ -82,7 +82,6 @@ import {
   agentSkillSyncSchema,
   agentMineInboxQuerySchema,
   ADAPTER_AGNOSTIC_KEYS,
-  AGENT_DEFAULT_MAX_CONCURRENT_RUNS,
   createAgentKeySchema,
   createAgentHireSchema,
   createAgentSchema,
@@ -158,6 +157,7 @@ import {
   collectAgentAdapterWorkspaceCommandPaths,
 } from "./workspace-command-authz.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
+import { importAgentEnvironmentSkillsInBackground } from "../services/environment-skills.js";
 import { environmentService } from "../services/environments.js";
 
 import { environmentRuntimeService } from "../services/environment-runtime.js";
@@ -2242,9 +2242,6 @@ export function agentRoutes(
 
     if (parseBooleanLike(heartbeat.enabled) == null) {
       heartbeat.enabled = false;
-    }
-    if (parseNumberLike(heartbeat.maxConcurrentRuns) == null) {
-      heartbeat.maxConcurrentRuns = AGENT_DEFAULT_MAX_CONCURRENT_RUNS;
     }
 
     normalizedRuntimeConfig.heartbeat = heartbeat;
@@ -4848,7 +4845,7 @@ export function agentRoutes(
           ) ?? {};
         const requestedRuntimeConfig =
           redactEventPayload(
-            (normalizedHireInput.runtimeConfig ?? agent.runtimeConfig) as Record<string, unknown>,
+            (agent.runtimeConfig ?? normalizedHireInput.runtimeConfig) as Record<string, unknown>,
           ) ?? {};
         const requestedMetadata =
           redactEventPayload(
@@ -5123,6 +5120,7 @@ export function agentRoutes(
         if (!(await assertAgentReadAllowed(req, res, createdAgent))) return;
         await assertCanReadConfigurations(req, companyId);
       }
+      importAgentEnvironmentSkillsInBackground(db, createdAgent);
       res.status(201).json({ ...redactAgentRowForResponse(createdAgent), ...(configurationWarnings.length ? { configurationWarnings } : {}) });
       return;
     }
