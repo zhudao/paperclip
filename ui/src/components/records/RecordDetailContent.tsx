@@ -57,7 +57,8 @@ import { Link } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import { RecordDocumentSection } from "./RecordDocumentSection";
 import { RecordColumnIcon } from "./RecordPrimitives";
-import { RecordPropertyCell, RecordRelationPicker } from "./RecordPropertyCell";
+import { RecordPropertyCell } from "./RecordPropertyCell";
+import { RecordRelationTableSection } from "./RecordRelationTableSection";
 import {
   buildColumnOptionsIndex,
   getRecordRelationItems,
@@ -265,7 +266,7 @@ export interface RecordDetailContentProps {
   onUploadInlineAttachment?: (file: File) => Promise<RecordHydratedAttachment>;
   onRemoveInlineAttachment?: (assetId: string) => void | Promise<void>;
   onLinkRelation: (columnKey: string, targetRecordId: string) => void;
-  onUnlinkRelation: (columnKey: string, targetRecordId: string) => void;
+  onUnlinkRelation?: (columnKey: string, targetRecordId: string) => void;
   onLinkTask: (taskIdentifierOrId: string, relationship: RecordIssueLinkRelationship) => void;
   onUnlinkTask: (taskId: string) => void;
   onSaveDocumentBody: (body: string, changeSummary: string | null) => void | Promise<void>;
@@ -293,7 +294,6 @@ export function RecordDetailContent({
   onUploadInlineAttachment,
   onRemoveInlineAttachment,
   onLinkRelation,
-  onUnlinkRelation,
   onLinkTask,
   onUnlinkTask,
   onSaveDocumentBody,
@@ -314,6 +314,16 @@ export function RecordDetailContent({
         .slice()
         .sort((a, b) => a.position - b.position || a.key.localeCompare(b.key)),
     [columns],
+  );
+
+  const scalarColumns = useMemo(
+    () => activeColumns.filter((c) => c.kind !== "relation"),
+    [activeColumns],
+  );
+
+  const relationColumns = useMemo(
+    () => activeColumns.filter((c) => c.kind === "relation"),
+    [activeColumns],
   );
 
   const optionsByColumnId = useMemo(
@@ -388,7 +398,7 @@ export function RecordDetailContent({
   ) : null;
 
   return (
-    <div className="space-y-5">
+    <div className={cn("space-y-5", mode === "page" && "record-page-layout")}>
       {mode === "drawer" ? (
         <div className="flex items-center justify-between gap-2 pr-8">
           <div className="flex min-w-0 flex-1 items-center gap-1">
@@ -412,7 +422,7 @@ export function RecordDetailContent({
         </div>
       ) : null}
 
-      <div className="space-y-2">
+      <div className="record-page-column space-y-2">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0 flex-1">
             {!canUpdate ? (
@@ -496,7 +506,7 @@ export function RecordDetailContent({
       </div>
 
       {error ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+        <div className="record-page-column flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
           <span>{error}</span>
           {conflictError && onReloadConflict ? (
             <Button type="button" variant="outline" size="xs" onClick={onReloadConflict}>
@@ -506,8 +516,8 @@ export function RecordDetailContent({
         </div>
       ) : null}
 
-      <section aria-label="Record properties" className="space-y-0.5">
-        {activeColumns.map((col) => (
+      <section aria-label="Record properties" className="record-page-column space-y-0.5">
+        {scalarColumns.map((col) => (
           <div
             key={col.id}
             className="flex flex-col gap-0.5 rounded-md px-1.5 py-1 transition-colors hover:bg-muted/20 sm:flex-row sm:items-start sm:gap-3"
@@ -521,33 +531,22 @@ export function RecordDetailContent({
             </div>
 
             <div className="w-full min-w-0 py-0.5 sm:flex-1">
-              {col.kind === "relation" ? (
-                <RecordRelationPicker
-                  companyId={companyId}
-                  column={col}
-                  items={getRecordRelationItems(record, col)}
-                  disabled={pending || !canUpdate}
-                  onLink={onLinkRelation}
-                  onUnlink={onUnlinkRelation}
-                />
-              ) : (
-                <RecordPropertyCell
-                  record={record}
-                  column={col}
-                  wrapContent
-                  alignNumbersStart
-                  showEmptyPlaceholder
-                  filesVariant="detail"
-                  columnOptions={optionsByColumnId.get(col.id)}
-                  userLabels={userLabels}
-                  agentLabels={agentLabels}
-                  disabled={pending || !canUpdate}
-                  uploading={uploadingFiles}
-                  onCommit={onUpdateProperty}
-                  onUploadFiles={onUploadPropertyFiles}
-                  onRemoveAttachment={onRemovePropertyAttachment}
-                />
-              )}
+              <RecordPropertyCell
+                record={record}
+                column={col}
+                wrapContent
+                alignNumbersStart
+                showEmptyPlaceholder
+                filesVariant="detail"
+                columnOptions={optionsByColumnId.get(col.id)}
+                userLabels={userLabels}
+                agentLabels={agentLabels}
+                disabled={pending || !canUpdate}
+                uploading={uploadingFiles}
+                onCommit={onUpdateProperty}
+                onUploadFiles={onUploadPropertyFiles}
+                onRemoveAttachment={onRemovePropertyAttachment}
+              />
             </div>
           </div>
         ))}
@@ -561,7 +560,29 @@ export function RecordDetailContent({
         />
       </section>
 
-      <div className="border-t border-border/60 pt-4">
+      {relationColumns.length > 0 ? (
+        <section aria-label="Related records">
+          <div aria-hidden="true" className="record-page-column border-t border-border/60" />
+          <div className="space-y-5 pt-4">
+            {relationColumns.map((col) => (
+              <RecordRelationTableSection
+                key={col.id}
+                companyId={companyId}
+                record={record}
+                column={col}
+                items={getRecordRelationItems(record, col)}
+                userLabels={userLabels}
+                agentLabels={agentLabels}
+                disabled={pending || !canUpdate}
+                fullBleed={mode === "page"}
+                onLink={onLinkRelation}
+              />
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      <div className="record-page-column border-t border-border/60 pt-4">
         <RecordDocumentSection
           recordId={record.id}
           body={record.body}

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { lockAgentRuntimeEvents } from "./agent-runtime-locks.js";
 import { and, desc, eq, inArray, isNull, like, ne, notInArray, notLike, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
@@ -1054,7 +1055,21 @@ export type RemoveSecretOptions = {
   protectConnectionSignIn?: boolean;
 };
 
+const RUNTIME_TARGETS_CHANGED = new Error("Secret runtime targets changed during removal");
+const secretServiceCache = new WeakMap<object, ReturnType<typeof createSecretService>>();
+
 export function secretService(db: Db | DbTransaction) {
+  if (db && typeof db === "object") {
+    const cached = secretServiceCache.get(db);
+    if (cached) return cached;
+    const created = createSecretService(db);
+    secretServiceCache.set(db, created);
+    return created;
+  }
+  return createSecretService(db);
+}
+
+function createSecretService(db: Db | DbTransaction) {
   const authorization = authorizationService(db);
 
   type NormalizeEnvOptions = {
@@ -3806,8 +3821,6 @@ export function secretService(db: Db | DbTransaction) {
     return { ...claimed.secret, removedRuntimeBindings: claimed.removedRuntimeBindings };
   }
 
-  const runtimeTargetsChanged = new Error("Secret runtime targets changed during removal");
-
   async function withSecretRemovalRetry<T>(apply: () => Promise<T>): Promise<T> {
     for (let attempt = 0; ; attempt++) {
       try {
@@ -3815,15 +3828,14 @@ export function secretService(db: Db | DbTransaction) {
       } catch (error) {
         const failure = error as { code?: string; cause?: { code?: string } };
         const code = failure?.cause?.code ?? failure?.code;
-        if (error !== runtimeTargetsChanged && code !== "55P03" && code !== "40P01") throw error;
+        if (error !== RUNTIME_TARGETS_CHANGED && code !== "55P03" && code !== "40P01") throw error;
         if (attempt >= 2) throw conflict("Secret changed during removal. Retry removal.", { retryable: true });
       }
     }
   }
 
   function lockSecretRemovalAgents(tx: DbTransaction, companyId: string) {
-    return tx.select({ id: agents.id }).from(agents)
-      .where(eq(agents.companyId, companyId)).orderBy(agents.id).for("no key update");
+    return lockAgentRuntimeEvents(tx, companyId, { includeAllStatuses: true });
   }
 
   async function claimSecretRemoval(preCheckSecret: CompanySecretRow, options: RemoveSecretOptions) {
@@ -3846,7 +3858,7 @@ export function secretService(db: Db | DbTransaction) {
       const bindings = scope === "company" ? await listSecretRuntimeBindings(tx, companyId, secretId) : [];
       if (bindings.length) {
         if (!options.authorizeRuntimeRemoval) return null;
-        if (bindings.some((binding) => !knownTargets.has(secretRuntimeTargetKey(binding)))) throw runtimeTargetsChanged;
+        if (bindings.some((binding) => !knownTargets.has(secretRuntimeTargetKey(binding)))) throw RUNTIME_TARGETS_CHANGED;
         await options.authorizeRuntimeRemoval(tx, bindings.map(({ id: _id, ...binding }) => binding));
       }
       const removedRuntimeBindings = await removeSecretRuntimeBindings(tx, companyId, secretId, bindings);
