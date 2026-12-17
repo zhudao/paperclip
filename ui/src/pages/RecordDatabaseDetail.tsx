@@ -13,10 +13,14 @@ import {
   type UpdateRecordDatabaseDto,
   type UpdateRecordViewDto,
 } from "@paperclipai/shared";
-import { accessApi } from "@/api/access";
-import { agentsApi } from "@/api/agents";
 import { describeError } from "@/api/errors";
 import { recordsApi } from "@/api/records";
+import {
+  recordAgentsDirectoryQueryOptions,
+  recordDatabaseQueryOptions,
+  recordMembersDirectoryQueryOptions,
+  recordsDatabasesQueryOptions,
+} from "./records/records-queries";
 import { EmptyState } from "@/components/EmptyState";
 import { QueryErrorState, useQueryView } from "@/components/QueryView";
 import { Button } from "@/components/ui/button";
@@ -53,6 +57,8 @@ import {
   type ResolvedRecordDatabaseView,
 } from "@/components/records/record-utils";
 
+const RECORD_SEARCH_DEBOUNCE_MS = 180;
+
 export interface RecordDatabaseDetailProps {
   databasePath: string;
 }
@@ -67,6 +73,9 @@ export function RecordDatabaseDetail({ databasePath }: RecordDatabaseDetailProps
   const selectedRecordId = searchParams.get("record");
   const urlViewParam = searchParams.get("view");
   const lastAppliedViewRef = useRef<{ databaseId: string; viewToken: string } | null>(null);
+  const [appliedView, setAppliedView] = useState<{ databaseId: string; viewToken: string } | null>(
+    null,
+  );
 
   const [activeViewId, setActiveViewId] = useState<string>("__default__");
   const [fallbackLayout, setFallbackLayout] = useState<RecordViewLayout>("table");
@@ -77,6 +86,7 @@ export function RecordDatabaseDetail({ databasePath }: RecordDatabaseDetailProps
   const [localViewSettings, setLocalViewSettings] = useState<RecordViewSettings>({});
 
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [filters, setFilters] = useState<RecordFilterClause[]>([]);
   const [sorts, setSorts] = useState<RecordSortClause[]>([
     { field: "position", direction: "asc" },
@@ -89,30 +99,36 @@ export function RecordDatabaseDetail({ databasePath }: RecordDatabaseDetailProps
   const [addViewOpen, setAddViewOpen] = useState(false);
   const [mutationError, setMutationError] = useState<string | null>(null);
 
-  const databaseQuery = useQuery({
-    queryKey: queryKeys.records.database(selectedCompanyId ?? "", databasePath),
-    queryFn: () => recordsApi.getDatabase(selectedCompanyId!, databasePath),
-    enabled: Boolean(selectedCompanyId && databasePath),
-  });
+  useEffect(() => {
+    const trimmed = search.trim();
+    if (!trimmed) {
+      setDebouncedSearch("");
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(trimmed);
+    }, RECORD_SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  const databaseQuery = useQuery(
+    recordDatabaseQueryOptions(selectedCompanyId, databasePath),
+  );
   const dbQueryView = useQueryView(databaseQuery);
 
-  const allDatabasesQuery = useQuery({
-    queryKey: queryKeys.records.databases(selectedCompanyId ?? ""),
-    queryFn: () => recordsApi.listDatabases(selectedCompanyId!),
-    enabled: Boolean(selectedCompanyId),
-  });
+  const allDatabasesQuery = useQuery(
+    recordsDatabasesQueryOptions(selectedCompanyId, {
+      enabled: editDatabaseOpen,
+    }),
+  );
 
-  const agentsQuery = useQuery({
-    queryKey: queryKeys.agents.list(selectedCompanyId ?? "__none__"),
-    queryFn: () => agentsApi.list(selectedCompanyId!),
-    enabled: Boolean(selectedCompanyId),
-  });
+  const agentsQuery = useQuery(
+    recordAgentsDirectoryQueryOptions(selectedCompanyId),
+  );
 
-  const membersQuery = useQuery({
-    queryKey: queryKeys.access.companyUserDirectory(selectedCompanyId ?? "__none__"),
-    queryFn: () => accessApi.listUserDirectory(selectedCompanyId!),
-    enabled: Boolean(selectedCompanyId),
-  });
+  const membersQuery = useQuery(
+    recordMembersDirectoryQueryOptions(selectedCompanyId),
+  );
 
   const agentLabels = useMemo(() => {
     const map = new Map<string, string>();
@@ -172,13 +188,19 @@ export function RecordDatabaseDetail({ databasePath }: RecordDatabaseDetailProps
     [setSearchParams],
   );
 
+  const commitAppliedView = useCallback((databaseId: string, viewToken: string) => {
+    const nextAppliedView = { databaseId, viewToken };
+    lastAppliedViewRef.current = nextAppliedView;
+    setAppliedView(nextAppliedView);
+  }, []);
+
   const applyResolvedView = useCallback(
     (
       databaseId: string,
       resolved: ResolvedRecordDatabaseView,
       options?: { replaceUrl?: boolean; skipUrlSync?: boolean },
     ) => {
-      lastAppliedViewRef.current = { databaseId, viewToken: resolved.token };
+      commitAppliedView(databaseId, resolved.token);
       if (resolved.kind === "saved") {
         const { view } = resolved;
         setActiveViewId(view.id);
@@ -206,28 +228,32 @@ export function RecordDatabaseDetail({ databasePath }: RecordDatabaseDetailProps
         syncViewInUrl(resolved.token, options?.replaceUrl ?? true);
       }
     },
-    [syncViewInUrl],
+    [commitAppliedView, syncViewInUrl],
   );
 
-  useEffect(() => {
-    if (!database) return;
-    const resolved = resolveRecordDatabaseView({
+  const resolvedView = useMemo(() => {
+    if (!database) return null;
+    return resolveRecordDatabaseView({
       urlViewParam,
       storedViewToken: readLastRecordDatabaseView(database.id),
       savedViews,
     });
+  }, [database, savedViews, urlViewParam]);
+
+  useEffect(() => {
+    if (!database || !resolvedView) return;
     const last = lastAppliedViewRef.current;
-    if (last && last.databaseId === database.id && last.viewToken === resolved.token) {
-      if (urlViewParam !== resolved.token) {
-        syncViewInUrl(resolved.token, true);
+    if (last && last.databaseId === database.id && last.viewToken === resolvedView.token) {
+      if (urlViewParam !== resolvedView.token) {
+        syncViewInUrl(resolvedView.token, true);
       }
       return;
     }
-    applyResolvedView(database.id, resolved, {
+    applyResolvedView(database.id, resolvedView, {
       replaceUrl: true,
-      skipUrlSync: urlViewParam === resolved.token,
+      skipUrlSync: urlViewParam === resolvedView.token,
     });
-  }, [applyResolvedView, database, savedViews, syncViewInUrl, urlViewParam]);
+  }, [applyResolvedView, database, resolvedView, syncViewInUrl, urlViewParam]);
 
   const activeSavedView = useMemo(
     () => savedViews.find((v) => v.id === activeViewId) ?? null,
@@ -289,13 +315,21 @@ export function RecordDatabaseDetail({ databasePath }: RecordDatabaseDetailProps
 
   const queryPayload = useMemo(
     () => ({
-      search: search.trim() || undefined,
+      search: debouncedSearch || undefined,
       filters: [...filters],
       sorts: [...sorts],
       includeBody: includeBodyForPreview || undefined,
       limit: 100,
     }),
-    [filters, includeBodyForPreview, search, sorts],
+    [debouncedSearch, filters, includeBodyForPreview, sorts],
+  );
+
+  const isViewReady = Boolean(
+    database &&
+      resolvedView &&
+      appliedView !== null &&
+      appliedView.databaseId === database.id &&
+      appliedView.viewToken === resolvedView.token,
   );
 
   const recordsQuery = useInfiniteQuery({
@@ -305,13 +339,20 @@ export function RecordDatabaseDetail({ databasePath }: RecordDatabaseDetailProps
       queryPayload,
     ),
     initialPageParam: null as string | null,
-    queryFn: ({ pageParam }) =>
-      recordsApi.queryRecords(selectedCompanyId!, databasePath, {
-        ...queryPayload,
-        cursor: pageParam,
-      }),
+    queryFn: ({ pageParam, signal }) =>
+      recordsApi.queryRecords(
+        selectedCompanyId!,
+        databasePath,
+        {
+          ...queryPayload,
+          cursor: pageParam,
+        },
+        { signal },
+      ),
     getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
-    enabled: Boolean(selectedCompanyId && database),
+    enabled: Boolean(selectedCompanyId && isViewReady),
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
   });
   const recordsQueryView = useQueryView(recordsQuery);
 
@@ -681,7 +722,7 @@ export function RecordDatabaseDetail({ databasePath }: RecordDatabaseDetailProps
         setBoardGroupColOverride(groupId);
       }
       if (database) {
-        lastAppliedViewRef.current = { databaseId: database.id, viewToken: nextLayout };
+        commitAppliedView(database.id, nextLayout);
         persistLastRecordDatabaseView(database.id, nextLayout);
         syncViewInUrl(nextLayout, false);
       }
@@ -690,6 +731,7 @@ export function RecordDatabaseDetail({ databasePath }: RecordDatabaseDetailProps
       activeBoardGroupColumn?.id,
       activeSavedView,
       canManageSchema,
+      commitAppliedView,
       database,
       groupableColumns,
       syncViewInUrl,
@@ -929,7 +971,7 @@ export function RecordDatabaseDetail({ databasePath }: RecordDatabaseDetailProps
         onFiltersChange={handleFiltersChange}
       />
 
-      {recordsQuery.isLoading ? (
+      {!isViewReady || recordsQuery.isLoading ? (
         <Skeleton className="h-64 w-full" />
       ) : recordsQueryView.kind === "error" ? (
         <QueryErrorState
@@ -972,7 +1014,7 @@ export function RecordDatabaseDetail({ databasePath }: RecordDatabaseDetailProps
         )
       ) : combinedRecords.length === 0 ? (
         <div className="rounded-lg border border-border bg-card py-8">
-          {search.trim() || filters.length > 0 ? (
+          {debouncedSearch || filters.length > 0 ? (
             <EmptyState
               icon={Database}
               title="No matching records"
