@@ -14,6 +14,7 @@ import { startTransition, useDeferredValue, useEffect, useMemo, useState, useCal
 import type { ReactNode } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVisibilityRefetchInterval } from "@/lib/polling";
+import { companyLabelsQuery } from "../lib/company-labels-query";
 import { companyUserDirectoryQueryOptions } from "../lib/companyUserDirectoryQuery";
 import { describeError } from "../api/errors";
 import { useDialogActions } from "../context/DialogContext";
@@ -1280,8 +1281,7 @@ function StreamlinedIssuesList({
     issueIdsForExternalObjectSummaries,
   );
   const { data: labels } = useQuery({
-    queryKey: queryKeys.issues.labels(selectedCompanyId!),
-    queryFn: () => issuesApi.listLabels(selectedCompanyId!),
+    ...companyLabelsQuery(selectedCompanyId!),
     enabled: !!selectedCompanyId,
   });
   const labelCatalogById = useMemo(
@@ -1687,7 +1687,7 @@ function StreamlinedIssuesList({
           // same way pointer hover/click does through the issue link. Mirrors
           // the inbox Enter handler.
           void prefetchIssueDetailForNavigation(queryClient, pathId, { issue, history: true });
-          navigate(createIssueDetailPath(pathId), { state: detailState });
+          navigate(createIssueDetailPath(pathId), { state: { ...detailState, transcriptKeyboardOpen: true } });
           break;
         }
         default:
