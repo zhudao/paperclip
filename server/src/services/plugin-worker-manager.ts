@@ -714,6 +714,9 @@ export interface PluginWorkerHandle {
   /** The plugin ID this worker serves. */
   readonly pluginId: string;
 
+  /** Unique to this child process, including restarts on the same handle. */
+  readonly processToken: symbol | null;
+
   /** Current worker status. */
   readonly status: WorkerStatus;
 
@@ -801,6 +804,9 @@ export interface PluginWorkerHandle {
   /** Optional methods the worker reported during initialization. */
   readonly supportedMethods: string[];
 
+  /** Manifest this worker was started with, when available. */
+  readonly manifest?: PaperclipPluginManifestV1;
+
   /** Get diagnostic info about the worker. */
   diagnostics(): WorkerDiagnostics;
 }
@@ -876,6 +882,11 @@ export interface PluginWorkerManager {
   isRunning(pluginId: string): boolean;
 
   /**
+   * List handles for all currently running plugin workers.
+   */
+  listRunningWorkers?(): PluginWorkerHandle[];
+
+  /**
    * Authorize the companies a plugin's worker may act on from proactive
    * (non-invocation) context. No-op if the worker is not registered.
    */
@@ -943,6 +954,7 @@ export function createPluginWorkerHandle(
 
   // Worker process state
   let childProcess: ChildProcess | null = null;
+  let processToken: symbol | null = null;
   let readline: ReadlineInterface | null = null;
   let stderrReadline: ReadlineInterface | null = null;
   let status: WorkerStatus = "stopped";
@@ -1284,6 +1296,18 @@ export function createPluginWorkerHandle(
       const agentId = params.actorContext.type === "agent" ? readNonEmptyString(params.actorContext.agentId) : null;
       const runId = readNonEmptyString(params.actorContext.runId);
       return companyId ? { companyId, ...(agentId ? { agentOrigin: { agentId, runId } } : {}) } : null;
+    }
+
+    if (method === "emitTelemetryEvent") {
+      const companyId = readNonEmptyString(params.companyId);
+      const propertyCompanyId = isRecord(params.properties)
+        ? readNonEmptyString(params.properties.company_id)
+        : null;
+      if (companyId && propertyCompanyId && companyId !== propertyCompanyId) {
+        return null;
+      }
+      const resolved = companyId ?? propertyCompanyId;
+      return resolved ? { companyId: resolved } : null;
     }
 
     const directCompanyId = readNonEmptyString(params.companyId);
@@ -3188,6 +3212,7 @@ export function createPluginWorkerHandle(
       stderrReadline = null;
     }
     childProcess = null;
+    processToken = null;
     startedAt = null;
 
     // Reject all pending requests
@@ -3400,6 +3425,7 @@ export function createPluginWorkerHandle(
 
     const child = spawnProcess();
     childProcess = child;
+    processToken = Symbol();
     attachStdioHandlers(child);
     startedAt = Date.now();
 
@@ -3822,8 +3848,16 @@ export function createPluginWorkerHandle(
       return status;
     },
 
+    get processToken() {
+      return processToken;
+    },
+
     get supportedMethods() {
       return supportedMethods;
+    },
+
+    get manifest() {
+      return options.manifest;
     },
 
     async start() {
@@ -4239,6 +4273,10 @@ export function createPluginWorkerManager(
     isRunning(pluginId: string): boolean {
       const handle = workers.get(pluginId);
       return handle?.status === "running";
+    },
+
+    listRunningWorkers(): PluginWorkerHandle[] {
+      return Array.from(workers.values()).filter((handle) => handle.status === "running");
     },
 
     setProactiveCompanyScopes(pluginId: string, companyIds: readonly string[]): void {
