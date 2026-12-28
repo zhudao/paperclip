@@ -437,6 +437,7 @@ import {
   clearPrefetchedPluginTaskDescriptionForRun,
   dispatchNativeSessionResumptions,
   prefetchLiveAppsForRun,
+  hasIdleWarmPluginTaskSession,
   prefetchPluginTaskDescriptionForRun,
   prepareIdleWarmNativeSessionsForSleep,
   NativeCancellationPendingRecoveryError,
@@ -484,9 +485,11 @@ import {
 } from "./agent-task-run-telemetry.js";
 import { reportRunFailure } from "./run-failure-report.js";
 import {
+  REVIEWED_CHAT_BINDING_NOT_READY,
   ReviewedChatBindingDeniedError,
   type ReviewedChatBindingDenialReason,
 } from "./reviewed-chat-binding-diagnostics.js";
+import { deferResumedRunForReviewedChatBinding } from "./heartbeat/reviewed-chat-binding-wait.js";
 
 import { collectRunFailureSecretValues, type RunFailureReportOptions } from "./run-failure-diagnostics.js";
 import { companySkillService } from "./company-skills.js";
@@ -3555,9 +3558,10 @@ export function heartbeatService(
         executionTarget?.kind === "remote" &&
         executionTarget.transport === "sandbox" &&
         executionTarget.runnerTask &&
-        executionTarget.sandboxLeaseAcquisition?.outcome === "created" &&
-        typeof executionTarget.sandboxLeaseAcquisition.providerLeaseId === "string" &&
+        typeof executionTarget.sandboxLeaseAcquisition?.providerLeaseId === "string" &&
         executionTarget.sandboxLeaseAcquisition.providerLeaseId.length > 0 &&
+        (executionTarget.sandboxLeaseAcquisition.outcome === "created" ||
+          hasIdleWarmPluginTaskSession(executionTarget.sandboxLeaseAcquisition.providerLeaseId)) &&
         !activeEnvironmentLease?.pluginTaskDescription &&
         !runOptions.nativeRestartRecovery &&
         !runOptions.nativeLeaseOwner &&
@@ -4722,6 +4726,19 @@ export function heartbeatService(
             );
           },
         );
+      } else if (!preparationHandedOff() && !legacyAdapterEntered && !nativeDispatchStarted
+        && await deferResumedRunForReviewedChatBinding(db, {
+          run, error: outerErr, leaseOwner: runOptions.nativeLeaseOwner, restartRecovery: runOptions.nativeRestartRecovery,
+          schedule: (runId, retryAt, mode) => scheduleNativeSessionResumeDispatch(runId, retryAt, mode),
+          record: retryAt => appendRunEvent(run, { eventType: "lifecycle", stream: "system", level: "info",
+            message: "The chat conversation for this run is not confirmed yet; this run checks again shortly",
+            payload: { retryReasonCode: REVIEWED_CHAT_BINDING_NOT_READY, nextAttemptAt: retryAt.toISOString() } }),
+        }).catch(error => {
+          logger.warn({ err: error, runId: run.id }, "reviewed chat resume wait could not be scheduled; failing the run");
+          return "refused" as const;
+        }) === "deferred") {
+        // The same run re-proves its chat binding on the next claim; no provider work started.
+        nativeSessionResumeScheduled = true;
       } else if (!(await leaveToNextController(outerErr))) {
         const cancelledBeforeDispatch =
           !legacyAdapterEntered &&

@@ -13,6 +13,7 @@ import {
   type PredecessorRetirementFallback,
 } from "../native-runtime/predecessor-retirement.js";
 import { classifyPluginTaskResumeRefusal } from "../plugin-task-resume.js";
+import { readUnconfirmedPluginCheckpointStatus } from "../plugin-checkpoint-status-diagnostics.js";
 import {
   hasPortableTaskOwnershipUnverifiedError,
   PORTABLE_TASK_OWNERSHIP_UNVERIFIED_PREFIX,
@@ -170,16 +171,27 @@ type TaskSession = Awaited<ReturnType<RunState["getTaskSession"]>> | null;
 function classifyPreExecutionNativePlatformErrorCode(
   error: unknown,
   depth = 0,
-): "runner_remote_process_identity_unavailable" | "native_log_source_coverage_unproven" | "runner_harness_state_mismatch" | null {
+):
+  | "runner_remote_process_identity_unavailable"
+  | "native_log_source_coverage_unproven"
+  | "runner_harness_state_mismatch"
+  | "native_session_supervisor_busy"
+  | null {
   if (!error || depth > 5) return null;
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  if (/\bnative_session_supervisor_busy\b/.test(message)) {
+    return "native_session_supervisor_busy";
+  }
   if (/\brunner_remote_process_identity_unavailable\b/.test(message)) {
     return "runner_remote_process_identity_unavailable";
   }
   if (/\bnative_log_source_coverage_unproven\b/.test(message)) {
     return "native_log_source_coverage_unproven";
   }
-  if (/\brunner_state_identity_mismatch:\s*prior_attach_failed\b/.test(message)) {
+  if (
+    /\brunner_state_identity_mismatch:\s*(?:prior_attach_failed|prior_owner_terminal_state_indeterminate)\b/.test(message) ||
+    /\bprior_owner_terminal_state_indeterminate\b/.test(message)
+  ) {
     return "runner_harness_state_mismatch";
   }
   if (typeof error === "object") {
@@ -404,7 +416,7 @@ function nonRetryablePreflightFailureCode(error: unknown): string | null {
       return "chat_failed_run_retry_not_authorized";
     }
     if (
-      (cause.status === 403 || cause.status === 409 || cause.status === 422) &&
+      (cause.status === 403 || cause.status === 404 || cause.status === 409 || cause.status === 422) &&
       code &&
       NON_RETRYABLE_PREFLIGHT_FAILURE_CODES.has(code)
     ) {
@@ -1931,6 +1943,7 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
     const deferPredecessorRetirementReport = !stoppedDuringFailure && Boolean(predecessorRetirementFallback)
       && failureErrorCode === NATIVE_PREDECESSOR_RETIREMENT_UNPROVEN_CODE;
     const pluginTaskError = !stoppedDuringFailure ? readPluginTaskError(err) : null;
+    const pluginTaskCheckpointStatus = !stoppedDuringFailure ? readUnconfirmedPluginCheckpointStatus(err) : null;
     const workspaceProviderFailure = !stoppedDuringFailure ? findWorkspaceProviderFailureSummary(err) : null;
     const nativePreDispatchFailure = !stoppedDuringFailure && nativeTerminalFailureCode === null
       ? await nativePreDispatchFailureResult(run.id, nativeDispatchMayHaveStarted) : null;
@@ -1946,6 +1959,7 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
           ...parseObject(stopSnapshot?.resultJson),
           ...(failureCause && !stoppedDuringFailure ? { failureCause } : {}),
           ...(pluginTaskError ? { pluginTaskError } : {}),
+          ...(pluginTaskCheckpointStatus ? { pluginTaskCheckpointStatus } : {}),
           ...(workspaceProviderFailure ? { workspaceProviderFailure } : {}),
           ...(providerFailure ? { providerFailure: { ...providerFailure,
             message: redactCurrentUserText(identityRedactor.redact(providerFailure.message), currentUserRedactionOptions) } } : {}),
