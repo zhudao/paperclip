@@ -1,3 +1,4 @@
+import { ProjectChatLaneAgentContext } from "@/components/project-chat/project-chat-room";
 import { uiStyle } from "@/lib/ui-refresh";
 import { QuestionResponseSummary } from "./QuestionAnswerValue";
 import { questionSetForInteraction, questionResponseForInteraction } from "@/lib/question-card";
@@ -49,13 +50,13 @@ import {
 import { TaskChatBubbleActions } from "./TaskChatBubbleActions";
 import { UndoMessageButton } from "./UndoMessage";
 import { MessageReactions, MessageReplyLine } from "./MessageThreadControls";
-import { FromTaskLine, ReportedTaskRows, StartedTaskRows } from "./TaskLinkRows";
+import { FromTaskLine, FromTaskLines, ReportedTaskRows, StartedTaskRows } from "./TaskLinkRows";
 import { TaskChatSystemNotice } from "./TaskChatSystemNotice";
 import { RunFileCardsContext } from "./RunFileCardsContext";
 import { ActorProfileIdentity, CommentKvLabelsBar } from "../CommentStructuredMeta";
 import { StandaloneSchemaBlockList } from "../SchemaBlockCard";
 import { SentFromContextBadge } from "../minichat/SentFromContextBadge";
-import type { TaskChatMessageItem } from "./task-chat-model";
+import type { TaskChatLinkedTask, TaskChatMessageItem, TaskChatReplyTarget } from "./task-chat-model";
 import { safeNavigableUrl } from "@/lib/safe-url";
 
 interface TaskChatBubbleProps {
@@ -100,6 +101,42 @@ function initialsForName(name: string) {
 
 export const SteeringReceiptLabels = createContext<ReadonlyMap<string, string> | null>(null);
 export const TaskTranscriptAgents = createContext<ReadonlyMap<string, Agent> | null>(null);
+
+export function AgentReplyReference({
+  reportedTasks,
+  replyTo,
+  fromTasks,
+  sourceTask,
+  reserveSpace = false,
+}: {
+  reportedTasks?: readonly TaskChatLinkedTask[];
+  replyTo?: TaskChatReplyTarget;
+  fromTasks?: readonly TaskChatLinkedTask[];
+  sourceTask?: TaskChatLinkedTask;
+  reserveSpace?: boolean;
+}) {
+  const content = reportedTasks?.length ? (
+    <ReportedTaskRows tasks={reportedTasks} />
+  ) : replyTo ? (
+    <MessageReplyLine target={replyTo} side="left" />
+  ) : fromTasks?.length ? (
+    <FromTaskLines tasks={fromTasks} />
+  ) : sourceTask ? (
+    <FromTaskLine task={sourceTask} />
+  ) : reserveSpace ? (
+    <div
+      className="h-7 shrink-0"
+      aria-hidden="true"
+      data-testid="task-chat-reply-slot-spacer"
+    />
+  ) : null;
+  if (!content) return null;
+  return (
+    <div className="w-full min-w-0 pb-1.5" data-testid="task-chat-reply-slot">
+      {content}
+    </div>
+  );
+}
 
 export function TaskChatAgentIdentity({
   agentName,
@@ -236,6 +273,7 @@ function TaskChatBubbleContent({
 }: TaskChatBubbleProps) {
   const readRef = useAgentChatRead(item.id, item.createdAtIso, item.author === "agent" && !item.optimistic);
   const coordinator = useCoordinatorPresentation();
+  const projectChatAgentName = useContext(ProjectChatLaneAgentContext);
   const steeringReceipt = useContext(SteeringReceiptLabels)?.get(item.id);
   const recordedTimestamp = item.createdAtIso ?? (typeof item.atMs === "number" && Number.isFinite(item.atMs) ? new Date(item.atMs) : null);
   const timestamp = coordinator && recordedTimestamp && !item.optimistic
@@ -302,11 +340,14 @@ function TaskChatBubbleContent({
   } = item.questionReceipt
     ? { bodyText: bodyWithoutAttachmentLinks, inlineImageRefs: [], promotedImageRefs: [] }
     : partitionMessageImageEmbeds(bodyWithoutAttachmentLinks);
-  const hydratedLinkedRefs = hydrateAttachmentRefs(linkedRefs, attachments);
-  const hydratedInlineRefs = hydrateAttachmentRefs(inlineImageRefs, attachments);
+  const hydrationAttachments = item.referencedAttachments?.length
+    ? [...attachments, ...item.referencedAttachments]
+    : attachments;
+  const hydratedLinkedRefs = hydrateAttachmentRefs(linkedRefs, hydrationAttachments);
+  const hydratedInlineRefs = hydrateAttachmentRefs(inlineImageRefs, hydrationAttachments);
   const hydratedEmbeddedRefs = hydrateAttachmentRefs(
     promotedImageRefs,
-    attachments,
+    hydrationAttachments,
   );
   const inlineImageUrls = new Set(hydratedInlineRefs.map((ref) => ref.url));
   const inlineImageIds = new Set(
@@ -358,11 +399,20 @@ function TaskChatBubbleContent({
     lightboxSrc === null
       ? -1
       : Math.max(0, mediaRefs.findIndex((ref) => ref.url === lightboxSrc));
-  const startedTasks = item.startedTasks?.length ? <StartedTaskRows tasks={item.startedTasks} /> : null;
+  const startedTasks = item.startedTasks?.length || item.messagedTasks?.length
+    ? <StartedTaskRows tasks={item.startedTasks ?? []} messaged={item.messagedTasks} /> : null;
   const overlapsOwnBubble =
     isOwnMessage &&
     bodyText.length > 0 &&
     (artifactsV1 || (imageRefs.length === 0 && attachmentRefs.length === 0));
+  const sourceTask = item.chatMessage
+    ? (item.sourceTask ?? {
+        id: item.chatMessage.sourceTaskId,
+        issueId: item.chatMessage.sourceTaskId,
+        identifier: item.chatMessage.sourceTaskIdentifier,
+        title: item.chatMessage.sourceTaskIdentifier,
+      })
+    : undefined;
   return (
     <div
       data-conversation-message={isHuman ? "human" : "agent"}
@@ -373,12 +423,7 @@ function TaskChatBubbleContent({
         isOwnMessage ? "items-end" : "items-start",
       )}
     >
-      {item.chatMessage ? <FromTaskLine task={item.sourceTask ?? {
-        id: item.chatMessage.sourceTaskId,
-        issueId: item.chatMessage.sourceTaskId,
-        identifier: item.chatMessage.sourceTaskIdentifier,
-        title: item.chatMessage.sourceTaskIdentifier,
-      }} /> : null}
+      {isHuman && sourceTask ? <FromTaskLine task={sourceTask} /> : null}
       {isHuman && !item.isCurrentUser && item.actorProfileAttribution ? (
         <span className="px-1" data-testid="task-chat-human-identity" data-author-user-id={item.authorUserId}>
           <ActorProfileIdentity attribution={item.actorProfileAttribution} />
@@ -388,15 +433,35 @@ function TaskChatBubbleContent({
           <Identity name={item.authorName} avatarUrl={paperclipHumanAvatarUrl(item.authorAvatarUrl)} size="default" className="gap-2" />
         </span>
       ) : null}
+      {isOwnMessage && projectChatAgentName ? (
+        <span className="px-1 text-xs text-muted-foreground" data-testid="project-chat-recipient-label">
+          To {projectChatAgentName}
+        </span>
+      ) : null}
+      {isHuman && item.replyTo ? (
+        <MessageReplyLine target={item.replyTo} side={isOwnMessage ? "right" : "left"} />
+      ) : null}
       {!isHuman && item.authorName && !hideAgentIdentity ? (
-        <TaskChatAgentIdentity
-          agentName={item.authorName}
-          agentIcon={item.agentIcon}
-          agent={item.agent}
+        <div className="flex w-full min-w-0 flex-col">
+          <AgentReplyReference
+            reportedTasks={item.reportedTasks}
+            replyTo={item.replyTo}
+            sourceTask={sourceTask}
+            reserveSpace={coordinator}
+          />
+          <TaskChatAgentIdentity
+            agentName={item.authorName}
+            agentIcon={item.agentIcon}
+            agent={item.agent}
+          />
+        </div>
+      ) : !isHuman && !hideAgentIdentity ? (
+        <AgentReplyReference
+          reportedTasks={item.reportedTasks}
+          replyTo={item.replyTo}
+          sourceTask={sourceTask}
         />
       ) : null}
-      {item.reportedTasks?.length ? <ReportedTaskRows tasks={item.reportedTasks} />
-        : item.replyTo ? <MessageReplyLine target={item.replyTo} side={isOwnMessage ? "right" : "left"} /> : null}
       {bodyText.length > 0 ? (
         <TaskChatMessageBody item={item} text={bodyText} onImageClick={openImage} replayPartial={replayPartial}>
           <StandaloneSchemaBlockList markdown={item.text} schemaBlocks={item.schemaBlocks} />
