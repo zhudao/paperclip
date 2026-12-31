@@ -28,6 +28,7 @@ const apiPrefixes: Record<string, string> = {
   "agent-profile-avatar.ts": "/api",
   "announcements.ts": "/api",
   "ai-connections.ts": "/api",
+  "aws-agentcore.ts": "/api",
   "microsoft-foundry.ts": "/api",
   "foundry-mcp.ts": "/api",
   "decision-models.ts": "/api",
@@ -45,6 +46,8 @@ const apiPrefixes: Record<string, string> = {
   "chat-channels.ts": "/api",
   "slack-tools.ts": "/api",
   "microsoft-teams-tools.ts": "/api",
+  "discord-tools.ts": "/api",
+  "telegram-tools.ts": "/api",
   "email.ts": "/api",
   "cloud-inference.ts": "/api",
   "onboarding-telemetry.ts": "/api",
@@ -380,6 +383,23 @@ function loadSpecRoutes() {
 }
 
 describe("openapi routes", () => {
+  it("tells agents what lifecycle controls do to running work and where a person finds them", () => {
+    const { paths } = buildOpenApiSpec();
+    expect(paths["/api/companies/{companyId}/archive"].post.description).toContain("stops its agents and cancels their queued and running work");
+    expect(paths["/api/health/dev-server/restart"].post.description).toContain("No settings page has a restart control");
+    expect(paths["/api/routines/{id}"].patch.description).toContain("A task that the routine already started keeps running");
+    expect(paths["/api/issues/{id}/tree-holds"].post.description).toContain("list the parent's subtasks");
+    for (const path of ["/api/companies/{companyId}/feedback-traces", "/api/issues/{id}/feedback-traces"]) {
+      expect(paths[path].get.description).toContain("paperclipai feedback export");
+    }
+  });
+
+  it("does not tell agents to turn on fast responses in a setting that no longer exists", () => {
+    const { description } = buildOpenApiSpec().paths["/api/companies/{companyId}/fast-response"].get;
+    expect(description).toContain("/<prefix>/company/settings/connections");
+    expect(description).not.toMatch(/instance admin|experimental/i);
+  });
+
   it("describes cached link results with the lookup shape and shared batch bound", () => {
     const paths = buildOpenApiSpec().paths;
     const batch = paths["/api/companies/{companyId}/link-previews/cached"].get;
@@ -581,6 +601,18 @@ describe("openapi routes", () => {
       expect(spec.paths[path].patch.description).toContain("/<prefix>/company/settings/members");
     }
     expect(spec.paths["/api/companies/{companyId}/members"].get.description).toContain("/<prefix>/company/settings/members");
+  });
+
+  it("says how a person arranges their sidebar and installs a local plugin", () => {
+    const paths = buildOpenApiDocument().paths as Record<string, Record<string, { description?: string }>>;
+    const sidebar = "/api/companies/{companyId}/sidebar-preferences/me";
+    for (const operation of [paths[sidebar].get, paths[sidebar].put, paths[`${sidebar}/pins`].get, paths[`${sidebar}/pins`].put]) {
+      expect(operation.description).toContain("/<prefix>/projects");
+      expect(operation.description).toContain("is not saved, and has no API operation");
+    }
+    const install = paths["/api/plugins/install"].post.description;
+    expect(install).toContain("/<prefix>/company/settings/instance/plugins");
+    expect(install).toContain("paperclipai plugin install --local <absolute path>");
   });
 
   it("separates a queued message from its task, and names where archived companies and routine firings are found", () => {
@@ -836,6 +868,13 @@ describe("openapi routes", () => {
       expect(operation.description).toContain("Agent credentials cannot read or change these settings");
       expect(operation.description).toContain("Status Cards via enableStatusCards");
     }
+  });
+
+  it("names the hosting operator instead of plugin install controls that are hidden", () => {
+    const { description } = applyPluginSettingsVisibility(buildOpenApiDocument(), new Set(["instance.plugins"])).paths["/api/plugins/install"].post;
+    expect(description).toContain("controlled by the hosting operator");
+    expect(description).not.toContain("/instance/plugins");
+    expect(description).not.toContain("paperclipai plugin install");
   });
 
   it("names the hosting operator instead of a hidden Experimental settings page", () => {

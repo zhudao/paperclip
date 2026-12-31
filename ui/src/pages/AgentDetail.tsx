@@ -1909,13 +1909,26 @@ export function ConfigurationTab({
   const lastAgentRef = useRef(agent);
 
   const catalogProvider = agent.adapterType === "paperclip_runner" ? String(agent.adapterConfig.provider ?? "codex") : undefined;
+  const isAwsAgentCoreRuntime =
+    catalogProvider === "aws_agentcore" &&
+    (agent.adapterConfig.agentCoreMode === "runtime" ||
+      (typeof agent.adapterConfig.runtimeArn === "string" &&
+        agent.adapterConfig.runtimeArn.trim().length > 0 &&
+        !(
+          typeof agent.adapterConfig.agentCoreProfileId === "string" &&
+          agent.adapterConfig.agentCoreProfileId.trim().length > 0
+        )));
   const { data: adapterModels } = useQuery({
     queryKey:
       companyId
         ? queryKeys.agents.adapterModels(companyId, agent.adapterType, null, catalogProvider)
         : ["agents", "none", "adapter-models", agent.adapterType],
     queryFn: () => agentsApi.adapterModels(companyId!, agent.adapterType, { provider: catalogProvider }),
-    enabled: Boolean(companyId) && content === "runtime" && !["openai_dot", "grok_bot", "claude_duet", "muse", "azure_foundry"].includes(catalogProvider ?? ""),
+    enabled:
+      Boolean(companyId) &&
+      content === "runtime" &&
+      !isAwsAgentCoreRuntime &&
+      !["openai_dot", "grok_bot", "claude_duet", "muse", "azure_foundry"].includes(catalogProvider ?? ""),
   });
 
   const lowTrustSelected = getTrustPreset(agent.permissions) === "low_trust_review";
@@ -1932,6 +1945,28 @@ export function ConfigurationTab({
     queryFn: () => issuesApi.list(companyId!, { limit: 100, sortField: "updated", sortDir: "desc" }),
     enabled: Boolean(companyId && lowTrustSelected) && content === "permissions",
   });
+
+  const boundaryProjectCandidates = useMemo(
+    () =>
+      (boundaryProjects ?? []).map((project) => ({
+        id: project.id,
+        label: project.name,
+        description: project.description,
+        icon: project.icon,
+        color: project.color,
+        visibility: project.visibility,
+      })),
+    [boundaryProjects],
+  );
+
+  const boundaryIssueCandidates = useMemo(
+    () =>
+      (boundaryIssues ?? []).map((issue) => ({
+        id: issue.id,
+        label: `${issue.identifier ?? issue.id.slice(0, 8)} · ${issue.title}`,
+      })),
+    [boundaryIssues],
+  );
 
   const updateAgent = useMutation({
     mutationFn: ({ target, patch }: { target: AgentDetailRecord; patch: Record<string, unknown> }) =>
@@ -2029,14 +2064,8 @@ export function ConfigurationTab({
         permissions={agent.permissions}
         disabled={updatePermissions.isPending}
         companyId={companyId}
-        projectCandidates={(boundaryProjects ?? []).map((project) => ({
-          id: project.id,
-          label: project.name,
-        }))}
-        issueCandidates={(boundaryIssues ?? []).map((issue) => ({
-          id: issue.id,
-          label: `${issue.identifier ?? issue.id.slice(0, 8)} · ${issue.title}`,
-        }))}
+        projectCandidates={boundaryProjectCandidates}
+        issueCandidates={boundaryIssueCandidates}
         candidatesLoading={boundaryProjectsLoading || boundaryIssuesLoading}
         onChange={(nextPermissions) =>
           updatePermissions.mutate({

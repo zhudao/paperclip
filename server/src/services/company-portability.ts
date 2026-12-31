@@ -1,4 +1,5 @@
 import { persistActivity, publishActivity, type ActivityPublication } from "./activity-log.js";
+import { portableCommentMetadata } from "@paperclipai/shared/validators/company-portability";
 import { reconcileAgentsBudgetHolds } from "./budgets.js";
 import { logger } from "../middleware/logger.js";
 import { currentPluginInteractionOrigin } from "./plugin-interaction-context.js";
@@ -6,7 +7,7 @@ import { assertAgentInteraction } from "./agent-interaction-policy.js";
 import { notifyAttentionRetentionWork } from "./retention-work-notifications.js";
 import { notifyIssueRecovery } from "./issue-recovery-notifications.js";
 import { createAgentLifecycle, requestAgentHireInTransaction, initializeImportedAgentConfigurationInTransaction, scheduleAgentLifecycle } from "./agent-lifecycle.js";
-import { agentAppearanceSchema, agentHarnessType, paperclipRunnerProfileForHarness, agentRunner, type AgentRunnerChoice } from "@paperclipai/shared";
+import { agentAppearanceSchema, agentHarnessType, isAwsAgentCoreRuntimeAgentConfig, paperclipRunnerProfileForHarness, agentRunner, type AgentRunnerChoice } from "@paperclipai/shared";
 import { resolveNewAgentRunnerForCompany } from "./agent-runner-selection.js";
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
@@ -955,7 +956,7 @@ function readPortableIssueComments(
       authorAgentSlug: asString(entry.authorAgentSlug),
       authorUserId: asString(entry.authorUserId),
       presentation: presentation ? presentation.data : null,
-      metadata: metadata ? metadata.data : null,
+      metadata: portableCommentMetadata(metadata ? metadata.data : null),
       createdAt: createdAt && Number.isNaN(Date.parse(createdAt)) ? null : createdAt,
     });
   }
@@ -3658,7 +3659,10 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
           companyId,
           profile.managedProfileId,
         );
-      } else if (profile.provider === "aws_agentcore") {
+      } else if (
+        profile.provider === "aws_agentcore" &&
+        profile.backend === "aws_agentcore_harness_api"
+      ) {
         await remoteAgentProfileService(db).requireQualified(
           companyId,
           profile.agentCoreProfileId,
@@ -4635,7 +4639,7 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
               // Portable bundles preserve author kind, but not raw board user ids.
               authorUserId: null,
               presentation: comment.presentation,
-              metadata: comment.metadata,
+              metadata: portableCommentMetadata(comment.metadata),
               createdAt: comment.createdAt instanceof Date
                 ? comment.createdAt.toISOString()
                 : new Date(comment.createdAt).toISOString(),
@@ -5455,6 +5459,11 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
             if (experimental.enableAzureFoundry !== true) throw unprocessable(
               "Azure Foundry is experimental and disabled on this instance.",
               { code: "paperclip_runner_azure_foundry_disabled" },
+            );
+          } else if (config.provider === "aws_agentcore" && isAwsAgentCoreRuntimeAgentConfig(config)) {
+            if (experimental.enableAwsAgentcore !== true) throw unprocessable(
+              "AWS Bedrock & AgentCore is experimental and disabled on this instance.",
+              { code: "paperclip_runner_aws_agentcore_disabled" },
             );
           }
         }
@@ -6369,7 +6378,7 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
               authorAgentId: authorAgentId ?? null,
               authorUserId: authorType === "user" ? actorUserId ?? null : null,
               presentation: comment.presentation ?? null,
-              metadata: comment.metadata ?? null,
+              metadata: portableCommentMetadata(comment.metadata ?? null),
               createdAt: comment.createdAt ?? null,
             });
             createdCommentIds.push(commentId);
