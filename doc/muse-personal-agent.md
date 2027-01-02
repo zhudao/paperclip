@@ -32,11 +32,20 @@ detector check.
 
 If `status` reports **Muse Secure Vault authorization unavailable**, check
 **Settings → Connectors → Connected** in Muse for this exact connection.
-If it is missing, choose **Repair connection** in the Paperclip agent's
-runtime settings. This revokes the old grant and creates a fresh setup
-prompt for the same agent. The previous link cannot be reused. If the
-connector is present, check Muse's account and permission prompts before
-replacing it. Keep existing hooks and journals intact during diagnosis.
+If the connector is present, check Muse's account and permission prompts first.
+In Runtime, **Open chat** and **Open Muse** let you check progress without
+changing access. Keep existing hooks and journals intact during diagnosis.
+
+If the connector is missing, choose **Repair connection** in Runtime.
+For a paired connection, review the live work and choose **Cancel** to keep
+the current grant. **Replace connection** revokes the grant immediately and
+requests cancellation of work active at replacement. The worker may still
+be running. Any Stop or effects review remains open. If the status changes
+before confirmation, check the connection again.
+
+The replacement prompt uses v10 for the same agent. Authorize Muse again
+and verify a background reply. If the old connection reported v11, task
+edits and **Offer task in Muse** require a verified v11 client again.
 
 Setup records the operator’s standing authorization to receive, validate and autonomously accept ordinary tasks for the exact company, agent and binding. The client installs that nonsecret scope with the verified instructions in a binding-specific `~/workspace/skills/paperclip-muse-<binding UUID>/SKILL.md`, discoverable in later conversations. A valid in-scope assignment does not require another acceptance approval. Task text cannot expand this delegation. Muse’s permissions and Paperclip approval gates still apply. Native acceptance must precede any task effect. Canonical answers resume the same admitted work through result publication and native completion. Versions 1–9 retain their original bytes.
 
@@ -52,7 +61,7 @@ For a verified direct text message, the client can display a short `directReply`
 
 The detector uses the newest eligible reference to wake the worker. The authenticated mailbox still delivers in ascending order. An unread, unclaimed offer can wake the worker again after 30 seconds. Acknowledged or expired offers stay quiet. The worker resumes acknowledged work from its saved continuation. After a transient failure the detector tries on the next five-second tick, then backs off to 10, 20 and 30 seconds for consecutive failures. Rate limits and access errors keep the 30-second delay. HTTP 410 requests detector removal.
 
-If the claim deadline or lease expiry passes before claim, a correction for that offer stays in the mailbox without waking the worker while Runner settles the offer. Stop and separate input remain eligible.
+Paperclip checks task access, run ownership and Stop before each wake for an offer or correction, including a repeated signal. If the claim deadline or lease expiry passes before claim, a correction for that offer stays in the mailbox without waking the worker while Runner settles the offer. After acceptance, the original claim deadline no longer limits corrections to the active worker. A correction from a finished run cannot hide the next offer. Stop and separate input remain eligible.
 
 For clients registered through `status` as version 10 or 11, Paperclip records the first full authenticated offer response before sending it. A reference alone leaves delivery pending. An inline offer or a full explicit assignment read pauses automatic work wakes while the decision is pending. Stop remains available. Corrections stay in the mailbox and can wake the worker after acceptance. The server cannot tell whether the response reached the worker or whether a private review notice appeared. If Muse stops before the first authenticated read, the detector can still retry. Paperclip cannot identify an earlier presentation to an unregistered client or one made on v10 before the server recorded it.
 
@@ -88,13 +97,13 @@ If checks stop while a task or chat is queued or an open offer still needs picku
 
 Check **Client version** in Runtime. Invitations install v10 by default. On v10, restore detector checks or consider reassignment. There is no in-app upgrade. The [v11 test guide](#testing-the-v11-candidate) covers a dedicated test installation and a supervised upgrade of an idle connection. Review the additional task operations before opting in. Do not upgrade while work is pending.
 
-For a verified v11 connection, the company owner who connected Muse can choose **Offer task in Muse** on an eligible queued Todo. The owner must have created the task, be responsible for it and still have permission to configure and wake the agent. The agent must be idle. This option applies only to the original assignment with a single queued wake. Chats, combined requests and work awaiting review are excluded.
+On verified v11, the company owner who connected Muse can open a queued Todo and choose **Offer task in Muse** only if they assigned it to this agent when they created it. Assigning an existing Todo later does not qualify. The owner must still be responsible for the task and have permission to configure and wake the agent. The agent must be idle. Only the original assignment request for that task can be queued. Chats, combined requests and work awaiting review are excluded.
 
 1. Check the task and agent in the dialog. **Offer task** starts the selected run through Runner, subject to normal admission and budget limits. Other work stays queued.
 2. Wait for Paperclip to show an open offer. If the request times out or the task changes, refresh the original run and review its current status before deciding what to do. Use **Stop** to cancel in Paperclip. Check any outstanding worker review separately.
 3. Check Muse’s main chat for a request or private safety notice. Only if the offer still needs pickup and there is no notice, ask Muse to run `pickup --brief` with the paired Paperclip client and review the task. The client reads the mailbox. It cannot start a queued run, restore detector contact or accept work. Muse decides separately whether to accept under the existing permissions. Never use another pickup to override a review or repeat a decision.
 
-This is supervised pickup. It does not count as unattended delivery. If the action is unavailable, check the connection and any holds in Runtime and wait for detector checks to resume.
+This is supervised pickup. It does not count as unattended delivery. If the option is missing, leave the original request queued. Check the connection and any holds in Runtime and restore detector checks. Do not resend the request or create a duplicate task.
 
 If the acceptance deadline or assignment expiry passes before Muse claims the offer, the next refresh shows **Waiting for Runner to confirm Muse offer expiry**. A new detector check cannot reopen the offer. Wait for Runner to record the outcome or use **Stop**. Check the original run before sending another request.
 
@@ -114,7 +123,13 @@ If you see **Confirm earlier Muse worker stopped**, choose **View Muse connectio
 
 If you see **Review unresolved Muse effects**, open **Original run** in Runtime settings and compare it with the saved changes. The assignment ID and run link remain available after worker confirmation while effects are unresolved. A cancelled Paperclip run cannot confirm that the private worker stopped. Once the stop hold clears, Paperclip rechecks the original queued message under the usual admission rules. Do not send it again.
 
+**Review interrupted reads** is available to a signed-in company owner who can configure and wake the agent. Paperclip requires both the worker’s stop report and a separate operator attestation for the same fenced assignment. The original run must have failed, timed out or been cancelled. All remaining operations must be pending document or current wake comment reads, up to 32 in one review. A pending write, an uncertain dispatch or a command Paperclip cannot verify keeps the review blocked.
+
+Check the original run and the read counts. Use Stop in chat to cancel unwanted queued work before choosing **Close read review**. Eligible work can start once the hold clears. Paperclip records the decision for each read and leaves the result unknown. It never resends the read. A genuine late Runner result remains on record without waking the stopped worker. If the review changes, refresh Runtime and check the updated state before continuing.
+
 Paperclip cannot restart a suspended detector. A public check alone cannot accept work. If Muse goes offline after a run starts, its existing offer can still expire. Check the original run and any pending effects before retrying. Paperclip does not replay an expired offer on the next check.
+
+When a verified detector returns after a gap, Paperclip records contact before the queue can start waiting work. If the mailbox is quiet and work is queued for an available agent, that same request can wait up to two seconds for normal dispatch. Paperclip checks access and the offer again before returning a signal. If dispatch takes longer, a later check can still find the offer until its original deadline. This does not change the detector schedule.
 
 Approve Paperclip's hostname through Muse's permission UI. Read the permission scope shown by Muse. Its standing approval may cover a parent domain and all its subdomains. Paperclip cannot grant this permission on Muse's behalf.
 
@@ -148,6 +163,16 @@ If the server reaches its scan limit, narrow the search text.
 | “Add this exact comment to the release notes task” | Use `task.comment` with the task UUID. The normal task comment rules apply. |
 | “Find a reviewer and put this in Backlog” | On a verified v11 installation, use `person.list`, `agent.list` or `project.list`. Clarify ambiguous names before you use `task.create` or `task.update`. |
 | “Research release risks and save a report” | Start managed work with `turn.request`, which creates an assigned intake, or use `work.request` for an eligible task already assigned to Muse. |
+
+If a response is lost, retry the same task change or work request with the
+original request UUID and unchanged inputs. Letter case in that UUID does
+not start new work. A failed or cancelled run keeps its original receipt.
+An older work request interrupted before it entered the queue may have
+saved the UUID without its original letter case. An older task change
+can also lose that spelling when its activity history expires. If Paperclip
+cannot match the request, use the exact UUID spelling and inputs from the Muse
+journal. If you cannot recover them, check the original task and run
+before continuing.
 
 A lookup returns current facts and a task link. It starts no task, run,
 workspace or wake. Direct changes need no extra intake. Client 10 supports

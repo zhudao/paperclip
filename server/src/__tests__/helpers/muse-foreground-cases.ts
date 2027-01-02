@@ -5,7 +5,7 @@ import {
   issueRelations, issues, mcpOauthGrants, museAgentBindings as bindings, principalPermissionGrants, projects, type Db,
 } from "@paperclipai/db";
 import { MUSE_RESOURCE_PATH, MUSE_TASK_ACCESS_CLIENT_VERSION } from "@paperclipai/shared";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import express from "express";
 import request from "supertest";
 import { describe, expect, it } from "vitest";
@@ -33,7 +33,7 @@ type ReadyOAuth = {
 };
 type Dispatch = NonNullable<Parameters<typeof requestMusePickup>[4]>["resumeQueuedRunsForAgent"];
 
-function createQueue(db: Db) {
+export function createMuseTestQueue(db: Db) {
   const deps = createHeartbeatQueueTestDependencies(db);
   deps.getAgent.mockImplementation(async id => (await db.select().from(agents).where(eq(agents.id, id)))[0] ?? null);
   deps.instanceSettings.getExperimental.mockImplementation(() => instanceSettingsService(db).getExperimental());
@@ -60,7 +60,7 @@ export function registerMusePickupCases(oauth: () => Promise<ReadyOAuth>, origin
     const contact = new Date(Date.now() - 341_000);
     await db.update(bindings).set({ clientVersion: MUSE_TASK_ACCESS_CLIENT_VERSION, receiverContactAt: contact })
       .where(eq(bindings.id, binding.id));
-    const { queue, resume, execute, cancel } = createQueue(db);
+    const { queue, resume, execute, cancel } = createMuseTestQueue(db);
     const [project] = await db.insert(projects).values({ companyId, name: "Pickup project" }).returning();
     const [task] = await db.insert(issues).values({
       companyId, projectId: project.id, assigneeAgentId: agentId, responsibleUserId: operatorId,
@@ -163,11 +163,16 @@ export function registerMusePickupCases(oauth: () => Promise<ReadyOAuth>, origin
 
     it.each(["client", "missing grant", "other resource", "unverified", "contact recovered", "budget", "Stop requested",
       "prior Stop", "prior effects", "extra wake", "claimed wake", "finished wake", "run owner", "context owner",
-      "retry", "daily cap", "blocker"] as const)(
+      "retry", "daily cap", "blocker", "assigned after creation"] as const)(
       "does not offer a stale or ineligible selection (%s)", async change => {
         const f = await fixture();
         const { companyId, agentId, db, binding, runId, issueId, wakeId } = f;
         if (change === "client") await db.update(bindings).set({ clientVersion: "10" }).where(eq(bindings.id, binding.id));
+        if (change === "assigned after creation") {
+          await db.update(heartbeatRuns).set({ contextSnapshot: sql`${heartbeatRuns.contextSnapshot} || '{"source":"issue.update"}'::jsonb` })
+            .where(eq(heartbeatRuns.id, runId));
+          await db.update(wakes).set({ payload: sql`${wakes.payload} || '{"mutation":"update"}'::jsonb` }).where(eq(wakes.id, wakeId));
+        }
         if (change === "missing grant") await db.update(bindings).set({ grantId: null }).where(eq(bindings.id, binding.id));
         if (change === "other resource") {
           await db.update(mcpOauthGrants).set({ resource: origin + "/api/mcp" }).where(eq(mcpOauthGrants.id, binding.grantId!));
@@ -282,7 +287,7 @@ export function registerMusePickupCases(oauth: () => Promise<ReadyOAuth>, origin
       const { db, input, runId, agentId, binding } = f;
       await expect(f.submit(input, async () => { throw new Error("Interrupted before claim"); }))
         .rejects.toThrow("Interrupted before claim");
-      const restarted = createQueue(db);
+      const restarted = createMuseTestQueue(db);
       await restarted.queue.startNextQueuedRunForAgent(agentId);
       await f.assertParked();
       expect(restarted.execute).not.toHaveBeenCalled();
@@ -291,7 +296,7 @@ export function registerMusePickupCases(oauth: () => Promise<ReadyOAuth>, origin
         throw new Error("Interrupted after commit");
       })).rejects.toThrow("Interrupted after commit");
       expect(restarted.execute).toHaveBeenCalledExactlyOnceWith(runId);
-      const replay = createQueue(db);
+      const replay = createMuseTestQueue(db);
       await expect(f.submit(input, replay.resume)).resolves.toEqual({ runId, status: "submitted" });
       await expect(f.submit({ ...input, expectedRevision: input.expectedRevision + 1 }, replay.resume))
         .rejects.toMatchObject({ status: 409 });
